@@ -1,5 +1,6 @@
 from legallens.chunker import DocumentChunk
 from legallens.hybrid_retriever import HybridPolicyRetriever
+from legallens.llm_client import ResilientLLMClient
 from legallens.rag_pipeline import answer_with_grounding
 from legallens.vector_store import PolicyVectorStore
 
@@ -69,3 +70,59 @@ def test_prompt_injection_inside_chunk_is_flagged_and_excluded():
     assert len(res.injection_warnings) >= 1
     assert res.has_sufficient_evidence is True
     assert "clean.pdf, p. 3" in res.answer
+
+
+def test_generic_policy_words_do_not_bypass_refusal_for_missing_topic():
+    chunks = [
+        DocumentChunk(
+            "sample_policy.txt::p1::c0",
+            "sample_policy.txt",
+            1,
+            0,
+            "ACME AUSTRALIA PTY LTD WORKPLACE EMPLOYMENT POLICY. All new full-time employees are subject to a 90-day probation period.",
+        ),
+        DocumentChunk(
+            "sample_policy.txt::p1::c1",
+            "sample_policy.txt",
+            1,
+            1,
+            "Full-time employees accrue 20 days of paid annual leave per year of service.",
+        ),
+    ]
+    store = PolicyVectorStore(collection_name="ground_relocation", embedding_fn=embed_fn)
+    store.add_chunks(chunks)
+    retriever = HybridPolicyRetriever(chunks=chunks, vector_store=store)
+
+    for question in [
+        "What is the international relocation policy?",
+        "Does ACME cover international relocation for full-time employees?",
+    ]:
+        res = answer_with_grounding(question, retriever)
+        assert res.has_sufficient_evidence is False
+        assert res.answer == "Insufficient evidence."
+        assert res.citations == []
+
+
+def test_llm_insufficient_evidence_triggers_refusal_without_citations():
+    chunks = [
+        DocumentChunk("contract.pdf::p2::c0", "contract.pdf", 2, 0, "Termination requires 4 weeks written notice."),
+    ]
+    store = PolicyVectorStore(collection_name="ground_llm_refuse", embedding_fn=embed_fn)
+    store.add_chunks(chunks)
+    retriever = HybridPolicyRetriever(chunks=chunks, vector_store=store)
+
+    def refusing_transport(**kwargs):
+        return {
+            "choices": [{"message": {"content": "Insufficient evidence."}}],
+            "usage": {"prompt_tokens": 50, "completion_tokens": 3},
+        }
+
+    client = ResilientLLMClient(api_key="sk-test", transport_fn=refusing_transport)
+    res = answer_with_grounding(
+        "What is the termination notice?",
+        retriever,
+        llm_client=client,
+    )
+    assert res.has_sufficient_evidence is False
+    assert res.answer == "Insufficient evidence."
+    assert res.citations == []

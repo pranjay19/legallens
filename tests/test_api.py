@@ -51,3 +51,29 @@ def test_upload_rejects_unsupported_extension_and_empty_query_returns_422():
 
     bad_query = client.post("/query", json={"question": "hi"})
     assert bad_query.status_code == 422
+
+
+def test_query_refuses_unanswered_relocation_question_without_citations():
+    app = create_app(collection_name="api_test_refusal", embedding_fn=deterministic_embed)
+    client = TestClient(app)
+
+    policy_text = (
+        b"ACME AUSTRALIA PTY LTD WORKPLACE EMPLOYMENT POLICY.\n"
+        b"Full-time employees accrue 20 days of paid annual leave per year.\n"
+        b"Standard termination notice is 30 days written notice."
+    )
+    upload_res = client.post(
+        "/upload",
+        files={"file": ("sample_policy.txt", policy_text, "text/plain")},
+    )
+    assert upload_res.status_code == 200
+
+    refusal_res = client.post(
+        "/query",
+        json={"question": "What is the international relocation policy?", "top_k": 3},
+    )
+    assert refusal_res.status_code == 200
+    body = refusal_res.json()
+    assert body["has_sufficient_evidence"] is False
+    assert body["answer"] == "Insufficient evidence."
+    assert body["citations"] == []
