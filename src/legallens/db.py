@@ -44,3 +44,50 @@ def fetch_prompt_leaderboard(engine: Engine) -> list[dict]:
     with engine.connect() as conn:
         rows = conn.execute(query).mappings().all()
         return [dict(row) for row in rows]
+
+def log_query_event(
+    engine: Engine,
+    query_id: str,
+    prompt_id: int,
+    latency_ms: int,
+    retrieval_score: float | None = None,
+    faithfulness_score: float | None = None,
+    combined_score: float | None = None,
+    user_feedback: str = "Unrated",
+) -> None:
+    """Insert a single query evaluation/latency record into eval_logs."""
+    insert_sql = text(
+        """
+        INSERT INTO eval_logs (
+            query_id,
+            prompt_id,
+            latency_ms,
+            retrieval_score,
+            faithfulness_score,
+            combined_score,
+            user_feedback
+        )
+        VALUES (
+            :query_id,
+            :prompt_id,
+            :latency_ms,
+            :retrieval_score,
+            :faithfulness_score,
+            :combined_score,
+            :user_feedback
+        )
+        """
+    )
+    with engine.begin() as conn:
+        conn.execute(
+            insert_sql,
+            {
+                "query_id": query_id,
+                "prompt_id": prompt_id,
+                "latency_ms": latency_ms,
+                "retrieval_score": retrieval_score,
+                "faithfulness_score": faithfulness_score,
+                "combined_score": combined_score,
+                "user_feedback": user_feedback,
+            },
+        )

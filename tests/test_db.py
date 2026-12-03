@@ -56,3 +56,42 @@ def test_load_cleaned_logs_and_fetch_leaderboard_offline():
     assert len(leaderboard) == 2
     assert leaderboard[0]["prompt_version"] == "v2"
     assert leaderboard[0]["avg_faithfulness"] == 0.95
+
+from legallens.db import log_query_event
+
+
+def test_log_query_event_inserts_row_offline():
+    engine = create_engine("sqlite:///:memory:")
+    with engine.begin() as conn:
+        conn.execute(
+            text(
+                """
+                CREATE TABLE eval_logs (
+                    log_id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    query_id TEXT NOT NULL,
+                    prompt_id INTEGER NOT NULL,
+                    latency_ms INTEGER NOT NULL,
+                    retrieval_score REAL,
+                    faithfulness_score REAL,
+                    combined_score REAL,
+                    user_feedback TEXT
+                )
+                """
+            )
+        )
+
+    log_query_event(
+        engine=engine,
+        query_id="Q_LIVE_1",
+        prompt_id=1,
+        latency_ms=145,
+        retrieval_score=0.9,
+        faithfulness_score=0.95,
+        combined_score=0.93,
+        user_feedback="Thumbs Up",
+    )
+
+    with engine.connect() as conn:
+        row = conn.execute(text("SELECT query_id, latency_ms FROM eval_logs")).one()
+        assert row.query_id == "Q_LIVE_1"
+        assert row.latency_ms == 145
