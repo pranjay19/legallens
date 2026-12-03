@@ -8,6 +8,9 @@ import urllib.request
 from dataclasses import dataclass
 from typing import Callable
 
+DEFAULT_OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+DEFAULT_OPENROUTER_MODEL = "openai/gpt-4o-mini"
+
 
 class LLMAuthError(Exception):
     """Raised when an API key is missing or rejected (HTTP 401/403)."""
@@ -62,7 +65,7 @@ def default_http_transport(
     temperature: float,
     max_tokens: int,
     timeout_s: float,
-    base_url: str = "https://api.openai.com/v1/chat/completions",
+    base_url: str = DEFAULT_OPENROUTER_URL,
 ) -> dict:
     payload = {
         "model": model,
@@ -73,13 +76,21 @@ def default_http_transport(
         "temperature": temperature,
         "max_tokens": max_tokens,
     }
+    headers = {
+        "Authorization": f"Bearer {api_key}",
+        "Content-Type": "application/json",
+    }
+    referer = os.getenv("OPENROUTER_SITE_URL", "").strip()
+    title = os.getenv("OPENROUTER_APP_NAME", "LegalLens").strip()
+    if referer:
+        headers["HTTP-Referer"] = referer
+    if title:
+        headers["X-Title"] = title
+
     req = urllib.request.Request(
         base_url,
         data=json.dumps(payload).encode("utf-8"),
-        headers={
-            "Authorization": f"Bearer {api_key}",
-            "Content-Type": "application/json",
-        },
+        headers=headers,
         method="POST",
     )
     try:
@@ -99,14 +110,22 @@ class ResilientLLMClient:
     def __init__(
         self,
         api_key: str | None = None,
-        model: str = "gpt-4o-mini",
+        model: str | None = None,
+        base_url: str | None = None,
         max_retries: int = 3,
         base_delay: float = 0.5,
         timeout_s: float = 15.0,
         transport_fn: Callable[..., dict] = default_http_transport,
     ) -> None:
-        self.api_key = (api_key if api_key is not None else os.getenv("LLM_API_KEY", "")).strip()
-        self.model = model
+        env_key = os.getenv("OPENROUTER_API_KEY") or os.getenv("LLM_API_KEY") or ""
+        self.api_key = (api_key if api_key is not None else env_key).strip()
+
+        env_model = os.getenv("OPENROUTER_MODEL", DEFAULT_OPENROUTER_MODEL).strip() or DEFAULT_OPENROUTER_MODEL
+        self.model = (model if model is not None else env_model).strip()
+
+        env_url = os.getenv("OPENROUTER_BASE_URL", DEFAULT_OPENROUTER_URL).strip() or DEFAULT_OPENROUTER_URL
+        self.base_url = (base_url if base_url is not None else env_url).strip()
+
         self.max_retries = max_retries
         self.base_delay = base_delay
         self.timeout_s = timeout_s
@@ -128,20 +147,33 @@ class ResilientLLMClient:
                 completion_tokens=0,
                 estimated_cost_usd=0.0,
                 error_type="missing_api_key",
-                error_message="LLM_API_KEY is missing or still set to placeholder value.",
+                error_message="OPENROUTER_API_KEY or LLM_API_KEY is missing or still set to placeholder value.",
             )
 
         for attempt in range(self.max_retries + 1):
             try:
-                raw = self.transport_fn(
-                    api_key=self.api_key,
-                    model=self.model,
-                    system_prompt=system_prompt,
-                    user_prompt=user_prompt,
-                    temperature=temperature,
-                    max_tokens=max_tokens,
-                    timeout_s=self.timeout_s,
-                )
+                try:
+                    raw = self.transport_fn(
+                        api_key=self.api_key,
+                        model=self.model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        timeout_s=self.timeout_s,
+                        base_url=self.base_url,
+                    )
+                except TypeError:
+                    raw = self.transport_fn(
+                        api_key=self.api_key,
+                        model=self.model,
+                        system_prompt=system_prompt,
+                        user_prompt=user_prompt,
+                        temperature=temperature,
+                        max_tokens=max_tokens,
+                        timeout_s=self.timeout_s,
+                    )
+
                 text = raw["choices"][0]["message"]["content"]
                 usage = raw.get("usage", {})
                 prompt_tokens = int(usage.get("prompt_tokens", 0))
